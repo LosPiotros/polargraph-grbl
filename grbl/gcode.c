@@ -189,9 +189,16 @@ uint8_t gc_execute_line(char *line)
             switch(int_value) {
               case 0: gc_block.modal.motion = MOTION_MODE_SEEK; break; // G0
               case 1: gc_block.modal.motion = MOTION_MODE_LINEAR; break; // G1
+              #ifdef POLARGRAPH_ENABLE_ARCS
               case 2: gc_block.modal.motion = MOTION_MODE_CW_ARC; break; // G2
               case 3: gc_block.modal.motion = MOTION_MODE_CCW_ARC; break; // G3
+              #else
+              case 2: case 3: FAIL(STATUS_GCODE_UNSUPPORTED_COMMAND); // Polargraph: arcs off (flash, stack); G1 only
+              #endif
               case 38: 
+                #ifndef POLARGRAPH_ENABLE_PROBE
+                  FAIL(STATUS_GCODE_UNSUPPORTED_COMMAND); // Polargraph: no probe input, G38.x removed to save flash.
+                #endif
                 switch(mantissa) {
                   case 20: gc_block.modal.motion = MOTION_MODE_PROBE_TOWARD; break; // G38.2
                   case 30: gc_block.modal.motion = MOTION_MODE_PROBE_TOWARD_NO_ERROR; break; // G38.3
@@ -682,6 +689,7 @@ uint8_t gc_execute_line(char *line)
           if (!axis_words) { axis_command = AXIS_COMMAND_NONE; }
 
           break;
+        #ifdef POLARGRAPH_ENABLE_ARCS
         case MOTION_MODE_CW_ARC: case MOTION_MODE_CCW_ARC:
           // [G2/3 Errors All-Modes]: Feed rate undefined.
           // [G2/3 Radius-Mode Errors]: No axis words in selected plane. Target point is same as current.
@@ -817,6 +825,7 @@ uint8_t gc_execute_line(char *line)
             }
           }
           break;
+        #endif
         case MOTION_MODE_PROBE_TOWARD: case MOTION_MODE_PROBE_TOWARD_NO_ERROR:
         case MOTION_MODE_PROBE_AWAY: case MOTION_MODE_PROBE_AWAY_NO_ERROR:
           // [G38 Errors]: Target is same current. No axis words. Cutter compensation is enabled. Feed rate
@@ -982,6 +991,7 @@ uint8_t gc_execute_line(char *line)
             mc_line(gc_block.values.xyz, gc_state.feed_rate, gc_state.modal.feed_rate);
           #endif
           break;
+        #ifdef POLARGRAPH_ENABLE_ARCS
         case MOTION_MODE_CW_ARC: 
           #ifdef USE_LINE_NUMBERS
             mc_arc(gc_state.position, gc_block.values.xyz, gc_block.values.ijk, gc_block.values.r, 
@@ -1000,6 +1010,8 @@ uint8_t gc_execute_line(char *line)
               gc_state.feed_rate, gc_state.modal.feed_rate, axis_0, axis_1, axis_linear, false); 
           #endif
           break;
+        #endif
+        #ifdef POLARGRAPH_ENABLE_PROBE
         case MOTION_MODE_PROBE_TOWARD: 
           // NOTE: gc_block.values.xyz is returned from mc_probe_cycle with the updated position value. So
           // upon a successful probing cycle, the machine position and the returned value should be the same.
@@ -1029,6 +1041,7 @@ uint8_t gc_execute_line(char *line)
           #else        
             mc_probe_cycle(gc_block.values.xyz, gc_state.feed_rate, gc_state.modal.feed_rate, true, true);
           #endif
+        #endif
       }
     
       // As far as the parser is concerned, the position is now == target. In reality the

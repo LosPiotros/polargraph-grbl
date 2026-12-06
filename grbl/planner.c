@@ -305,7 +305,12 @@ void plan_get_position_xy(float *xy)
   // Adjust feed_rate value to mm/min depending on type of rate input (normal, inverse time, or rapids)
   // TODO: Need to distinguish a rapids vs feed move for overrides. Some flag of some sort.
   if (feed_rate < 0) { feed_rate = SOME_LARGE_VALUE; } // Scaled down to absolute max/rapids rate later
-  else if (invert_feed_rate) { feed_rate *= block->millimeters; }
+  else {
+    if (invert_feed_rate) { feed_rate *= block->millimeters; }
+    feed_rate *= sys_feed_ovr*0.01; // Polargraph: CNCjs feed override
+    odo_unsaved += block->millimeters; // Polargraph: pen odometer (G1 moves only)
+  }
+  system_position_moving(); // Polargraph: mark the saved position as stale before this move runs
   if (feed_rate < MINIMUM_FEED_RATE) { feed_rate = MINIMUM_FEED_RATE; } // Prevents step generation round-off condition.
 
   // Calculate the pen's unit vector and the junction angle.

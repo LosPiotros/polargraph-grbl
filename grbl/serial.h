@@ -43,6 +43,16 @@
   #define XON_CHAR 0x11
 #endif
 
+// Polargraph: serial health. A damaged or lost byte puts SERIAL_BAD_BYTE into the stream, so the
+// line it belongs to is refused instead of being run with wrong numbers (the cause of error:24).
+#define SERIAL_BAD_BYTE 0x01
+extern uint16_t serial_err_noise;   // framing errors: electrical noise / power on the USB link
+extern uint16_t serial_err_overrun; // byte arrived before the last was read: interrupts blocked too long
+extern uint16_t serial_err_full;    // receive buffer full: sender ignored grbl's 128-byte limit
+
+// Polargraph: feed override in percent (10-200), set by CNCjs's grbl 1.1 override bytes 0x90-0x94.
+extern volatile uint8_t sys_feed_ovr;
+
 void serial_init();
 
 // Writes one byte to the TX serial buffer. Called by main program.

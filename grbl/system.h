@@ -103,6 +103,32 @@ void system_execute_startup(char *line);
 // Returns machine position of axis 'idx'. Must be sent a 'step' array.
 float system_convert_axis_steps_to_mpos(int32_t *steps, uint8_t idx);
 
+// Polargraph: pen is at home now ($H and power-up); forget cached position after geometry changes.
+void system_set_home();
+void system_set_home_no_save();
+void system_position_moving();
+#define POS_NEW 0
+#define POS_RESTORED 1
+#define POS_UNKNOWN 2
+extern uint32_t odo_mm[2];
+extern float odo_unsaved;
+void system_odo_init();
+void system_odo_pen_reset();
+void system_position_poll();
+uint8_t system_restore_position();
+void system_forget_position();
+uint8_t diag_was_moving_reset();
+extern uint8_t position_restored;
+void system_polar_cache_clear();
+uint8_t system_polar_outside_area(float x, float y); // Polargraph: drawing area + belt tension check
+
+// Polargraph crash diagnostics: start-up reason, reset-while-moving flag, never-used RAM.
+#define DIAG_MOVING_FLAG 0x4D56u
+extern uint16_t diag_moving;
+void system_diag_init();
+void system_diag_report();
+uint16_t system_ram_never_used();
+
 // Converts a Cartesian X/Y position (mm) into the two belt lengths (motor steps).
 void system_xy_to_belt_steps(float *xy, int32_t *steps);
 

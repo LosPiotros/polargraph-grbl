@@ -29,8 +29,10 @@ void system_init()
   #else
     CONTROL_PORT |= CONTROL_MASK;   // Enable internal pull-up resistors. Normal high operation.
   #endif
+#ifndef POLARGRAPH_NO_CONTROL_PINS
   CONTROL_PCMSK |= CONTROL_MASK;  // Enable specific pins of the Pin Change Interrupt
   PCICR |= (1 << CONTROL_INT);   // Enable Pin Change Interrupt
+#endif
 }
 
 
@@ -38,6 +40,7 @@ void system_init()
 // only the realtime command execute variable to have the main program execute these when 
 // its ready. This works exactly like the character-based realtime commands when picked off
 // directly from the incoming serial data stream.
+#ifndef POLARGRAPH_NO_CONTROL_PINS
 ISR(CONTROL_INT_vect) 
 {
   uint8_t pin = (CONTROL_PIN & CONTROL_MASK);
@@ -60,6 +63,7 @@ ISR(CONTROL_INT_vect)
     } 
   }
 }
+#endif
 
 
 // Returns if safety door is ajar(T) or closed(F), based on pin state.
@@ -78,6 +82,19 @@ uint8_t system_check_safety_door_ajar()
 
 
 // Executes user startup script, if stored.
+// Polargraph: true if a G-code line could move the machine (axis words, or G28/G30 which move
+// to a stored point). Such lines are not allowed as startup lines: they would run after every reset.
+static uint8_t line_has_motion(char *line)
+{
+  char *p = line;
+  for (; *p; p++) {
+    if (*p == 'X' || *p == 'Y' || *p == 'Z') { return(true); }
+    if (*p == 'G' && p[1] == '3' && p[2] == '0') { return(true); }
+    if (*p == 'G' && p[1] == '2' && p[2] == '8') { return(true); }
+  }
+  return(false);
+}
+
 void system_execute_startup(char *line) 
 {
   uint8_t n;
@@ -87,6 +104,7 @@ void system_execute_startup(char *line)
     } else {
       if (line[0] != 0) {
         printString(line); // Echo startup line to indicate execution.
+        if (line_has_motion(line)) { report_status_message(STATUS_INVALID_STATEMENT); continue; } // Polargraph
         report_status_message(gc_execute_line(line));
       }
     } 
@@ -168,25 +186,13 @@ uint8_t system_execute_line(char *line)
           if ( line[++char_counter] != 0 ) { return(STATUS_INVALID_STATEMENT); }
           else { report_ngc_parameters(); }
           break;          
-        case 'H' : // Perform homing cycle [IDLE/ALARM]
-          if (bit_istrue(settings.flags,BITFLAG_HOMING_ENABLE)) { 
-            sys.state = STATE_HOMING; // Set system state variable
-            // Only perform homing if Grbl is idle or lost.
-            
-            // TODO: Likely not required.
-            if (system_check_safety_door_ajar()) { // Check safety door switch before homing.
-              bit_true(sys_rt_exec_state, EXEC_SAFETY_DOOR);
-              protocol_execute_realtime(); // Enter safety door mode.
-            }
-            
-            
-            mc_homing_cycle(); 
-            if (!sys.abort) {  // Execute startup scripts after successful homing.
-              sys.state = STATE_IDLE; // Set to IDLE when complete.
-              st_go_idle(); // Set steppers to the settings idle state before returning.
-              system_execute_startup(line); 
-            }
-          } else { return(STATUS_SETTING_DISABLED); }
+        case 'H' : // Polargraph: "the gondola is at the home point now" [IDLE/ALARM]
+          // No limit switches and no homing moves: the pen must already sit on the home mark
+          // (X = $28/2, Y = $29). Nothing moves. Works with the CNCjs Home button. Clears an alarm.
+          if ( line[++char_counter] != 0 ) { return(STATUS_INVALID_STATEMENT); }
+          system_set_home();
+          sys.state = STATE_IDLE;
+          printPgmString(PSTR("[Home set]\r\n"));
           break;
         case 'I' : // Print or store build info. [IDLE/ALARM]
           if ( line[++char_counter] == 0 ) { 
@@ -215,6 +221,19 @@ uint8_t system_execute_line(char *line)
           report_feedback_message(MESSAGE_RESTORE_DEFAULTS);
           mc_reset(); // Force reset to ensure settings are initialized correctly.
           break;
+        case 'L' : // Polargraph: belt lengths in mm at the current position [IDLE/ALARM]
+          if ( line[++char_counter] != 0 ) { return(STATUS_INVALID_STATEMENT); }
+          printPgmString(PSTR("[Belts L:"));
+          printFloat_CoordValue(sys.position[X_AXIS]/settings.steps_per_mm[X_AXIS]);
+          printPgmString(PSTR(" R:"));
+          printFloat_CoordValue(sys.position[Y_AXIS]/settings.steps_per_mm[Y_AXIS]);
+          printPgmString(PSTR(" mm]\r\n"));
+          break;
+        case 'P' : // Polargraph: new pen fitted, reset the pen odometer [IDLE/ALARM]
+          if ( line[++char_counter] != 0 ) { return(STATUS_INVALID_STATEMENT); }
+          system_odo_pen_reset();
+          printPgmString(PSTR("[Pen distance reset]\r\n"));
+          break;
         case 'N' : // Startup lines. [IDLE/ALARM]
           if ( line[++char_counter] == 0 ) { // Print startup lines
             for (helper_var=0; helper_var < N_STARTUP_LINE; helper_var++) {
@@ -239,6 +258,7 @@ uint8_t system_execute_line(char *line)
             do {
               line[char_counter-helper_var] = line[char_counter];
             } while (line[char_counter++] != 0);
+            if (line_has_motion(line)) { return(STATUS_INVALID_STATEMENT); } // Polargraph: no moves at start-up
             // Execute gcode block to ensure block is valid.
             helper_var = gc_execute_line(line); // Set helper_var to returned status code.
             if (helper_var) { return(helper_var); }
@@ -249,7 +269,15 @@ uint8_t system_execute_line(char *line)
           } else { // Store global setting.
             if(!read_float(line, &char_counter, &value)) { return(STATUS_BAD_NUMBER_FORMAT); }
             if((line[char_counter] != 0) || (parameter > 255)) { return(STATUS_INVALID_STATEMENT); }
-            return(settings_store_global_setting((uint8_t)parameter, value));
+            helper_var = settings_store_global_setting((uint8_t)parameter, value);
+            // Polargraph: new geometry or steps/mm means the remembered belt lengths no longer match
+            // the pen position. Recompute nothing silently: ask for the gondola to be re-homed.
+            if (!helper_var && (parameter == 28 || parameter == 29 || parameter == 100 || parameter == 101)) {
+              system_polar_cache_clear();
+              system_forget_position();
+              printPgmString(PSTR("[Geometry changed: park at home, send $H]\r\n"));
+            }
+            return(helper_var);
           }
       }    
   }
@@ -288,14 +316,220 @@ void system_xy_to_belt_steps(float *xy, int32_t *steps)
 
 
 // Polargraph: belt lengths in steps back to pen X/Y (mm). The last answer is kept, because a status
-// report asks for X and then Y with the same belt lengths.
+// report asks for X and then Y with the same belt lengths. Cleared when $28/$29/$100/$101 change.
+static int32_t last_steps[2];
+static float last_x, last_y;
+static bool polar_have_last = false;
+void system_polar_cache_clear() { polar_have_last = false; }
+
+
+// Polargraph: true if the pen point is outside the drawing area: the rectangle, and (POLAR_TENSION_CHECK)
+// the places where one belt would carry too little or too much of the gondola's weight. Static tension of
+// each belt, with both belts meeting at the attachment points: T_left/W = xr*L_left / (yy*(xl+xr)).
+uint8_t system_polar_outside_area(float x, float y)
+{
+  if (x < POLAR_AREA_X_MIN || x > POLAR_AREA_X_MAX || y < POLAR_AREA_Y_MIN || y > POLAR_AREA_Y_MAX) { return(true); }
+  #if POLAR_TENSION_CHECK
+    float xl = x - POLAR_ATTACH_SPACING_MM/2.0;                    // > 0: X margin is larger than half the spacing
+    float xr = settings.distance - x - POLAR_ATTACH_SPACING_MM/2.0; // > 0
+    float yy = y - POLAR_PEN_OFFSET_MM;                             // > 0: Y_MIN is larger than the pen offset
+    float k = yy*(xl+xr);
+    float t_left = xr*sqrt(xl*xl + yy*yy);
+    float t_right = xl*sqrt(xr*xr + yy*yy);
+    if (t_left < POLAR_MIN_TENSION*k || t_right < POLAR_MIN_TENSION*k ||
+        t_left > POLAR_MAX_TENSION*k || t_right > POLAR_MAX_TENSION*k) { return(true); }
+  #endif
+  return(false);
+}
+
+
+// Polargraph: remember the belt lengths in EEPROM (free area between the G28/G30 data and the
+// startup lines), so a reset or power cycle does not have to assume the pen is at home.
+// A state byte says whether the gondola has moved since the last save. It is set to "moved" before the
+// first move after a save, and back to "saved" only after a complete save, so a reset or power cut at
+// any moment (mid-move, during a feed hold, before the save, or half-way through it) is caught.
+#define EEPROM_ADDR_POS_STATE 699U
+#define EEPROM_ADDR_POSITION  700U // 8 bytes + check byte
+#define EEPROM_ADDR_ODOMETER  712U // 8 bytes + check byte
+#define POS_STATE_SAVED 0x5A
+#define POS_STATE_MOVED 0xD1       // anything else (0xFF on a new chip) = never saved
+#define POS_SAVE_POLLS 4           // idle '?' polls (CNCjs: 4 per second) before saving
+
+// Own check byte (grbl 0.9j's EEPROM checksum uses || by mistake and checks almost nothing).
+static uint8_t polar_check(uint8_t *p, uint8_t n)
+{
+  uint8_t c = 0xA7;
+  while (n--) { c = ((c << 1) | (c >> 7)) + *p++; }
+  return(c);
+}
+static void polar_eeprom_write(unsigned int addr, void *data, uint8_t n)
+{
+  uint8_t *p = (uint8_t*)data; uint8_t i;
+  for (i=0; i<n; i++) { eeprom_put_char(addr+i, p[i]); }
+  eeprom_put_char(addr+n, polar_check(p, n));
+}
+static uint8_t polar_eeprom_read(unsigned int addr, void *data, uint8_t n)
+{
+  uint8_t *p = (uint8_t*)data; uint8_t i;
+  for (i=0; i<n; i++) { p[i] = eeprom_get_char(addr+i); }
+  return(eeprom_get_char(addr+n) == polar_check(p, n));
+}
+
+// Polargraph pen odometer: whole mm drawn with G1, [0] = since $P (this pen), [1] = lifetime.
+uint32_t odo_mm[2];
+float odo_unsaved = 0.0; // mm drawn since the last save (added in the planner)
+static void odo_save()
+{
+  uint32_t add = (uint32_t)odo_unsaved;
+  odo_unsaved -= add;
+  odo_mm[0] += add; odo_mm[1] += add;
+  polar_eeprom_write(EEPROM_ADDR_ODOMETER, odo_mm, sizeof(odo_mm));
+}
+void system_odo_init()
+{
+  if (!polar_eeprom_read(EEPROM_ADDR_ODOMETER, odo_mm, sizeof(odo_mm))) { odo_mm[0] = odo_mm[1] = 0; }
+}
+void system_odo_pen_reset()
+{
+  odo_save(); odo_mm[0] = 0;
+  polar_eeprom_write(EEPROM_ADDR_ODOMETER, odo_mm, sizeof(odo_mm));
+}
+static int32_t saved_pos[2];
+static uint8_t idle_polls = 0;
+static uint8_t pos_saved = false; // EEPROM state byte is POS_STATE_SAVED
+
+void system_save_position()
+{
+  odo_save();
+  saved_pos[0] = sys.position[X_AXIS]; saved_pos[1] = sys.position[Y_AXIS];
+  polar_eeprom_write(EEPROM_ADDR_POSITION, saved_pos, sizeof(saved_pos));
+  eeprom_put_char(EEPROM_ADDR_POS_STATE, POS_STATE_SAVED); // last: only a complete save counts
+  pos_saved = true;
+}
+
+// Called by the planner for every new move: the first one after a save marks the position as moving.
+void system_position_moving()
+{
+  if (pos_saved) { pos_saved = false; eeprom_put_char(EEPROM_ADDR_POS_STATE, POS_STATE_MOVED); }
+}
+
+// $28/$29/$100/$101 changed: the saved belt lengths no longer mean the same pen position.
+// Lock (ALARM) until the gondola is parked at home and $H is sent ($X also unlocks).
+void system_forget_position()
+{
+  saved_pos[0] = saved_pos[1] = 0x7FFFFFFF; // differs from any real position, so an idle poll after $X saves
+  pos_saved = true; system_position_moving();
+  sys.state = STATE_ALARM;
+}
+
+// Called on every '?' status request.
+void system_position_poll()
+{
+  static uint8_t ram_warned = false; // Polargraph: one warning if the stack ever came close to the data
+  if (!ram_warned && system_ram_never_used() < 32) {
+    ram_warned = true;
+    printPgmString(PSTR("[Warning: RAM almost full. Please send $I to author]\r\n"));
+  }
+  if (sys.state != STATE_IDLE) { idle_polls = 0; return; }
+  if (pos_saved && saved_pos[0] == sys.position[X_AXIS] && saved_pos[1] == sys.position[Y_AXIS] && odo_unsaved < 1.0) { return; }
+  if (++idle_polls >= POS_SAVE_POLLS) { idle_polls = 0; system_save_position(); }
+}
+
+// Sync planner and parser to sys.position (belt lengths in steps).
+static void polar_sync()
+{
+  system_polar_cache_clear();
+  plan_sync_position();
+  gc_sync_position();
+}
+
+// At start-up. Returns POS_RESTORED, POS_UNKNOWN (moved since the last save, or reset while moving:
+// pen assumed at home, ALARM) or POS_NEW (nothing saved yet: pen assumed at home, as in the original).
+uint8_t system_restore_position()
+{
+  uint8_t state = eeprom_get_char(EEPROM_ADDR_POS_STATE);
+  if (state == POS_STATE_MOVED || diag_was_moving_reset()) {
+    system_set_home_no_save();
+    saved_pos[0] = saved_pos[1] = 0x7FFFFFFF;
+    return(POS_UNKNOWN); // the state byte stays "moved", so further resets keep the lock
+  }
+  if (state == POS_STATE_SAVED && polar_eeprom_read(EEPROM_ADDR_POSITION, saved_pos, sizeof(saved_pos))) {
+    sys.position[X_AXIS] = saved_pos[0]; sys.position[Y_AXIS] = saved_pos[1];
+    polar_sync();
+    pos_saved = true;
+    return(POS_RESTORED);
+  }
+  system_set_home();
+  return(POS_NEW);
+}
+
+
+// Polargraph: declare that the pen is at the home point (X = $28/2, Y = $29) and sync everything to it.
+void system_set_home_no_save()
+{
+  float home[N_AXIS] = { settings.distance/2, settings.homing_vertical_distance, 0.0 };
+  system_xy_to_belt_steps(home, sys.position); // sys.position holds belt lengths in steps; Z is kept
+  polar_sync();
+}
+void system_set_home()
+{
+  system_set_home_no_save();
+  system_save_position();
+}
+
+
+// ---- Polargraph crash diagnostics ----
+// .noinit RAM is not cleared at start-up. After a reset (USB/DTR, button, brown-out, Ctrl-X does NOT
+// count: that is a soft reset) it still holds what we wrote; after power-up it holds random bits.
+#define DIAG_MAGIC  0xB01Du
+static uint16_t diag_magic  __attribute__((section(".noinit")));
+uint16_t diag_moving        __attribute__((section(".noinit")));
+static uint16_t diag_was_moving __attribute__((section(".noinit"))); // copy taken before stepper_init clears it
+
+// Runs before RAM is set up. The Uno's Optiboot clears MCUSR, so usually only the .noinit check below
+// can tell power-up from reset. (r2 is not used: old Optiboot leaves junk there, which gave false "brown-out".)
+void system_diag_capture(void) __attribute__((naked, used, section(".init3")));
+void system_diag_capture(void)
+{
+  MCUSR = 0;
+  diag_was_moving = diag_moving;
+}
+
+uint8_t diag_was_moving_reset() { return(diag_magic == DIAG_MAGIC && diag_was_moving == DIAG_MOVING_FLAG); }
+
+// Fill unused RAM with a pattern, so $I can later tell how deep the stack has ever reached.
+extern uint8_t __heap_start;
+#define STACK_PAINT 0xC5
+void system_diag_init()
+{
+  uint8_t *p = &__heap_start;
+  uint8_t *sp = (uint8_t *)SP;
+  while (p < sp - 8) { *p++ = STACK_PAINT; }
+}
+
+// Bytes of RAM the stack has never touched since power-up/reset.
+uint16_t system_ram_never_used()
+{
+  uint8_t *p = &__heap_start;
+  while (*p == STACK_PAINT && p <= (uint8_t *)RAMEND) { p++; }
+  return(p - &__heap_start);
+}
+
+// Printed once after the start-up banner: reset-while-moving lock, or position restored.
+uint8_t position_restored = POS_NEW;
+void system_diag_report()
+{
+  if (position_restored == POS_UNKNOWN) {
+    printPgmString(PSTR("[Position lost (reset or power-off while moving): park at home, send $H]\r\n"));
+    sys.state = STATE_ALARM; // Polargraph: lock until $H or $X, so nothing draws from a wrong position
+  } else if (position_restored == POS_RESTORED) {
+    printPgmString(PSTR("[Position restored, not assumed home]\r\n"));
+  }
+  diag_magic = DIAG_MAGIC;
+}
 static void polar_belt_steps_to_xy(int32_t *steps, float *x_out, float *y_out)
 {
-  static int32_t last_steps[2] = { 0, 0 };
-  static float last_x = 0.0;
-  static float last_y = 0.0;
-  static bool have_last = false;
-  if (have_last && last_steps[0] == steps[X_AXIS] && last_steps[1] == steps[Y_AXIS]) {
+  if (polar_have_last && last_steps[0] == steps[X_AXIS] && last_steps[1] == steps[Y_AXIS]) {
     *x_out = last_x; *y_out = last_y; return;
   }
   float a = steps[X_AXIS]/settings.steps_per_mm[X_AXIS];
@@ -328,7 +562,7 @@ static void polar_belt_steps_to_xy(int32_t *steps, float *x_out, float *y_out)
   last_steps[0] = steps[X_AXIS]; last_steps[1] = steps[Y_AXIS];
   last_x = ax + g/2.0;
   last_y = ay + POLAR_PEN_OFFSET_MM;
-  have_last = true;
+  polar_have_last = true;
   *x_out = last_x; *y_out = last_y;
 }
 

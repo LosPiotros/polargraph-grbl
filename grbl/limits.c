@@ -33,6 +33,11 @@
 void limits_init() 
 {
   LIMIT_DDR &= ~(LIMIT_MASK); // Set as input pins
+#ifdef POLARGRAPH_NO_LIMIT_SWITCHES
+  LIMIT_PORT |= (LIMIT_MASK); // Pull-ups only, so the unused pins do not float. No interrupt.
+  limits_disable();
+  return;
+#endif
 
   #ifdef DISABLE_LIMIT_PIN_PULL_UP
     LIMIT_PORT &= ~(LIMIT_MASK); // Normal low operation. Requires external pull-down.
@@ -95,7 +100,9 @@ uint8_t limits_get_state()
 // homing cycles and will not respond correctly. Upon user request or need, there may be a
 // special pinout for an e-stop, but it is generally recommended to just directly connect
 // your e-stop switch to the Arduino reset pin, since it is the most correct way to do this.
-#ifndef ENABLE_SOFTWARE_DEBOUNCE
+#ifdef POLARGRAPH_NO_LIMIT_SWITCHES
+  // Polargraph: no switches, no interrupt (limits_init never enables it).
+#elif !defined(ENABLE_SOFTWARE_DEBOUNCE)
   ISR(LIMIT_INT_vect) // DEFAULT: Limit pin change interrupt process. 
   {
     // Ignore limit switches if already in an alarm state or in-process of executing an alarm.

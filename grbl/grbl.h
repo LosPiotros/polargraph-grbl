@@ -23,7 +23,7 @@
 
 // Grbl versioning system
 #define GRBL_VERSION "0.9j-polar"
-#define GRBL_VERSION_BUILD "20221230"
+#define GRBL_VERSION_BUILD "20261206"
 
 // Define standard libraries used by Grbl.
 #include <avr/io.h>
@@ -58,5 +58,19 @@
 #include "serial.h"
 #include "spindle_control.h"
 #include "stepper.h"
+
+// Polargraph: this source only works as a polargraph build. Stop the build early if config.h was changed.
+#ifndef POLARGRAPH
+  #error "This grbl is the polargraph version: #define POLARGRAPH in config.h"
+#endif
+#ifndef DEFAULTS_POLAR
+  #error "Polargraph build needs #define DEFAULTS_POLAR in config.h"
+#endif
+#ifdef COREXY
+  #error "COREXY cannot be combined with POLARGRAPH"
+#endif
+#if !defined(CPU_MAP_ATMEGA328P) && !defined(CPU_MAP_POLARGRAPH)
+  #error "Polargraph build expects an Uno/Nano: CPU_MAP_ATMEGA328P or CPU_MAP_POLARGRAPH"
+#endif
 
 #endif

@@ -37,11 +37,14 @@
   void mc_line(float *target, float feed_rate, uint8_t invert_feed_rate)
 #endif
 {
-    // Polargraph: last safety net for moves that did not come through the G-code check (G53, arc pieces).
+  // Polargraph: last safety net for moves that did not come through the G-code check. With arcs
+  // compiled out the G-code check (error:33) catches everything, so this should never trigger.
   if (POLAR_OUTSIDE_AREA(target[X_AXIS], target[Y_AXIS])) { return; }
   // If enabled, check for soft limit violations. Placed here all line motions are picked up
   // from everywhere in Grbl.
-  if (bit_istrue(settings.flags,BITFLAG_SOFT_LIMIT_ENABLE)) { limits_soft_check(target); }    
+#ifndef POLARGRAPH_NO_LIMIT_SWITCHES
+  if (bit_istrue(settings.flags,BITFLAG_SOFT_LIMIT_ENABLE)) { limits_soft_check(target); }
+#endif    
       
   // If in check gcode mode, prevent motion by blocking planner. Soft limits still work.
   if (sys.state == STATE_CHECK_MODE) { return; }

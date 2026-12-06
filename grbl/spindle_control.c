@@ -31,6 +31,14 @@
 #define RC_SERVO_LONG      39//32       // Timer ticks for 2.5 ms pulse duration  (39 for 2.5ms)
 //#define RC_SERVO_INVERT     1     // Uncomment to invert servo direction
 
+#if defined(RC_SERVO) && !defined(CPU_MAP_ATMEGA2560)
+static void rc_servo_timer_start()
+{
+  TCCRA_REGISTER = (1<<COMB_BIT) | (1<<WAVE1_REGISTER) | (1<<WAVE0_REGISTER);
+  TCCRB_REGISTER = (TCCRB_REGISTER & 0b11111000) | 0x07; // 1/1024 prescaler: ~61 Hz servo frame
+}
+#endif
+
 void spindle_init()
 {    
   // Configure variable spindle PWM and enable pin, if requried. On the Uno, PWM and enable are
@@ -49,6 +57,9 @@ void spindle_init()
     SPINDLE_DIRECTION_DDR |= (1<<SPINDLE_DIRECTION_BIT); // Configure as output pin.
   #endif
   spindle_stop();
+  #if defined(RC_SERVO) && defined(RC_SERVO_PULSES_AT_START) && !defined(CPU_MAP_ATMEGA2560)
+    rc_servo_timer_start();
+  #endif
 }
 
 #ifdef RC_SERVO
@@ -159,6 +170,8 @@ void spindle_set_state(uint8_t state, float rpm)
 void spindle_run(uint8_t direction, float rpm)
 {
   if (sys.state == STATE_CHECK_MODE) { return; }
+  uint8_t old_pwm = OCR_REGISTER;
+  uint8_t old_tccra = TCCRA_REGISTER;
 
   // Empty planner buffer to ensure spindle is set when programmed.
   protocol_auto_cycle_start();  //temp fix for M3 lockup
@@ -190,8 +203,7 @@ void spindle_run(uint8_t direction, float rpm)
         OCR4A = 0xFFFF; // set the top 16bit value
         uint16_t current_pwm;
 	  #else
-        TCCRA_REGISTER = (1<<COMB_BIT) | (1<<WAVE1_REGISTER) | (1<<WAVE0_REGISTER);
-        TCCRB_REGISTER = (TCCRB_REGISTER & 0b11111000) | 0x07; // set to 1/1024 Prescaler
+        rc_servo_timer_start();
 	    uint8_t current_pwm;
 	  #endif
 
@@ -214,6 +226,22 @@ void spindle_run(uint8_t direction, float rpm)
       #endif
     #endif
   }
+  // Polargraph: move the servo in small steps (idea from davidelacapra/grbl-polar), so the pen
+  // lowers gently and does not knock the hanging gondola. Only when the servo already had a position.
+  #if RC_SERVO_STEP_MS > 0
+    if (old_tccra & (1<<COMB_BIT)) {
+      uint8_t target_pwm = OCR_REGISTER;
+      uint8_t p = old_pwm;
+      OCR_REGISTER = p;
+      while (p != target_pwm) {
+        if (p < target_pwm) { p++; } else { p--; }
+        OCR_REGISTER = p;
+        delay_ms(RC_SERVO_STEP_MS);
+      }
+    }
+  #endif
+  // Polargraph: let the servo finish moving before the next line starts.
+  if (OCR_REGISTER != old_pwm || TCCRA_REGISTER != old_tccra) { delay_ms(RC_SERVO_SETTLE_MS); }
 }
 #else
 void spindle_run(uint8_t state, float rpm)

@@ -58,8 +58,29 @@
 //#define POLARGRAPH_DEBUG_PLANNER
 //Spindle is controled by a servo.Use the PIN D11 to drive the servo. Use the commands M03 Sxxx (xxx between 0 and 255)
 //to rotate the servo between 0-180. The command M05 turn the servo to zero degrees.
+// Polargraph: G2/G3 arcs and G38 probing are off to save flash (and, for arcs, about 85 bytes of the little free stack).
+// The TSP tool, vpype and CNCjs send G1 only. Uncomment to bring them back (arcs need ~1.5 KB flash).
+// #define POLARGRAPH_ENABLE_ARCS
+// #define POLARGRAPH_ENABLE_PROBE
+// Polargraph: no limit switches are fitted, so their interrupt, the soft-limit check and settings
+// $5 and $20-$27 are left out. Comment out to bring them back.
+#define POLARGRAPH_NO_LIMIT_SWITCHES
+// Polargraph: no Abort/Hold/Resume buttons on A0-A2. Their interrupt is off, so electrical noise
+// from the motor wires on those pins cannot reset or pause a plot. Use CNCjs (Ctrl-X ! ~) instead.
+// Comment out if you wire buttons there.
+#define POLARGRAPH_NO_CONTROL_PINS
 #define RC_SERVO
 // #define RC_SERVO_INVERT
+// Polargraph pen lift: wait this long after an M3/M5 servo change before the next move, so the pen
+// is fully up or down before the gondola moves. Only used when the servo position really changes.
+#define RC_SERVO_SETTLE_MS 250
+// Pen lift: move the servo one PWM step (about 6 degrees) every RC_SERVO_STEP_MS, so the pen goes
+// down gently instead of slamming and swinging the gondola. 15 ms gives about 0.45 s for 0-180 degrees.
+// 0 = jump straight to the new angle.
+#define RC_SERVO_STEP_MS 15
+// Uncomment to send servo pulses from power-up (servo sits at the M5 position at once). Leave it off
+// while a 360-degree (continuous) servo is connected to D11: it would spin.
+// #define RC_SERVO_PULSES_AT_START
 
 // #define POLARGRAPH_DEBUG_PLANNER
 
@@ -274,7 +295,7 @@
 // equally divided voltage bins between the maximum and minimum spindle speeds. So for a 5V pin, 1000
 // max rpm, and 250 min rpm, the spindle output voltage would be set for the following "S" commands: 
 // "S1000" @ 5V, "S250" @ 0.02V, and "S625" @ 2.5V (mid-range). The pin outputs 0V when disabled.
-#define SPINDLE_MAX_RPM 1000.0 // Max spindle RPM. This value is equal to 100% duty cycle on the PWM.
+#define SPINDLE_MAX_RPM 180.0 // Polargraph RC servo: S is the servo angle in degrees, 0-180 (was 0-1000). Max spindle RPM. This value is equal to 100% duty cycle on the PWM.
 #define SPINDLE_MIN_RPM 0.0    // Min spindle RPM. This value is equal to (1/256) duty cycle on the PWM.
 
 // Used by variable spindle output only. This forces the PWM output to a minimum duty cycle when enabled.

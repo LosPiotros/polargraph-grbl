@@ -182,6 +182,7 @@ static st_prep_t prep;
 // enabled. Startup init and limits call this function but shouldn't start the cycle.
 void st_wake_up() 
 {
+  diag_moving = DIAG_MOVING_FLAG; // Polargraph: a hardware reset from here on loses the position.
   // Enable stepper drivers.
   if (bit_istrue(settings.flags,BITFLAG_INVERT_ST_ENABLE)) { STEPPERS_DISABLE_PORT |= (1<<STEPPERS_DISABLE_BIT); }
   else { STEPPERS_DISABLE_PORT &= ~(1<<STEPPERS_DISABLE_BIT); }
@@ -211,6 +212,7 @@ void st_wake_up()
 // Stepper shutdown
 void st_go_idle() 
 {
+  diag_moving = 0;
   // Disable Stepper Driver Interrupt. Allow Stepper Port Reset Interrupt to finish, if active.
   TIMSK1 &= ~(1<<OCIE1A); // Disable Timer1 interrupt
   TCCR1B = (TCCR1B & ~((1<<CS12) | (1<<CS11))) | (1<<CS10); // Reset clock to no prescaling.
@@ -345,7 +347,9 @@ ISR(TIMER1_COMPA_vect)
   
   
   // Check probing state.
-  probe_state_monitor();
+  #ifdef POLARGRAPH_ENABLE_PROBE
+    probe_state_monitor();
+  #endif
    
   // Reset step out bits.
   st.step_outbits = 0; 

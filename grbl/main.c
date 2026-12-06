@@ -29,6 +29,7 @@ system_t sys;
 int main(void)
 {
   // Initialize system upon power-up.
+  system_diag_init(); // Polargraph: mark unused RAM first, for the $I stack report.
   serial_init();   // Setup serial baud rate and interrupts
   settings_init(); // Load Grbl settings from EEPROM
   stepper_init();  // Configure stepper pins and interrupt timers
@@ -40,9 +41,9 @@ int main(void)
 
   #ifdef POLARGRAPH_ASSUME_MANUALLY_HOMED
   // Assume gondola is manually homed
-  float home[N_AXIS] = { settings.distance/2, settings.homing_vertical_distance, 0.0 };
-  system_xy_to_belt_steps(home, sys.position); // sys.position holds belt lengths in steps
-  plan_sync_position();
+  // Polargraph: continue from the saved position; otherwise assume home (same as sending $H).
+  system_odo_init();
+  position_restored = system_restore_position();
   #endif
 
   // Check for power-up and set system alarm if homing is enabled to force homing cycle

@@ -156,10 +156,23 @@ uint8_t serial_read()
 }
 
 
+volatile uint8_t sys_feed_ovr = 100;
+uint16_t serial_err_noise = 0;
+uint16_t serial_err_overrun = 0;
+uint16_t serial_err_full = 0;
+static uint8_t rx_mark_pending = false;
+
 ISR(SERIAL_RX)
 {
+  uint8_t status = UCSR0A; // must be read before UDR0
   uint8_t data = UDR0;
   uint8_t next_head;
+  // Polargraph: note damaged/lost bytes and flag the line they belong to.
+  if (status & ((1<<FE0)|(1<<DOR0))) {
+    if (status & (1<<FE0)) { serial_err_noise++; } else { serial_err_overrun++; }
+    rx_mark_pending = true;
+    if (status & (1<<FE0)) { data = SERIAL_BAD_BYTE; } // the byte itself is garbage
+  }
   
   // Pick off realtime command characters directly from the serial stream. These characters are
   // not passed into the buffer, but these set system state flag bits for realtime execution.
@@ -167,14 +180,34 @@ ISR(SERIAL_RX)
     case CMD_STATUS_REPORT: bit_true_atomic(sys_rt_exec_state, EXEC_STATUS_REPORT); break; // Set as true
     case CMD_CYCLE_START:   bit_true_atomic(sys_rt_exec_state, EXEC_CYCLE_START); break; // Set as true
     case CMD_FEED_HOLD:     bit_true_atomic(sys_rt_exec_state, EXEC_FEED_HOLD); break; // Set as true
+    #ifdef ENABLE_SAFETY_DOOR_INPUT_PIN
     case CMD_SAFETY_DOOR:   bit_true_atomic(sys_rt_exec_state, EXEC_SAFETY_DOOR); break; // Set as true
+    #else
+    case CMD_SAFETY_DOOR:   break; // Polargraph: no door switch, so a stray '@' byte is dropped and cannot stop a plot.
+    #endif
     case CMD_RESET:         mc_reset(); break; // Call motion control reset routine.
+    // Polargraph: feed override, same bytes as grbl 1.1 (CNCjs Overrides buttons). Applies to moves
+    // planned from now on, so it shows after the ~16 queued pieces (about 3 cm) are drawn.
+    case 0x90: sys_feed_ovr = 100; break;
+    case 0x91: if (sys_feed_ovr <= 190) { sys_feed_ovr += 10; } break;
+    case 0x92: if (sys_feed_ovr >= 20) { sys_feed_ovr -= 10; } break;
+    case 0x93: if (sys_feed_ovr < 200) { sys_feed_ovr++; } break;
+    case 0x94: if (sys_feed_ovr > 10) { sys_feed_ovr--; } break;
     default: // Write character to buffer    
+      if (data & 0x80) { break; } // Polargraph: other bytes >127 (other 1.1 overrides, noise) are never G-code
       next_head = serial_rx_buffer_head + 1;
       if (next_head == RX_BUFFER_SIZE) { next_head = 0; }
     
+      // Polargraph: first put a pending bad-byte mark into the stream, if there is room for it too.
+      if (rx_mark_pending && data != SERIAL_BAD_BYTE && next_head != serial_rx_buffer_tail) {
+        serial_rx_buffer[serial_rx_buffer_head] = SERIAL_BAD_BYTE;
+        serial_rx_buffer_head = next_head;
+        next_head = serial_rx_buffer_head + 1;
+        if (next_head == RX_BUFFER_SIZE) { next_head = 0; }
+      }
       // Write data to buffer unless it is full.
       if (next_head != serial_rx_buffer_tail) {
+        rx_mark_pending = false;
         serial_rx_buffer[serial_rx_buffer_head] = data;
         serial_rx_buffer_head = next_head;    
         
@@ -186,7 +219,7 @@ ISR(SERIAL_RX)
         #endif
         
       }
-      //TODO: else alarm on overflow?
+      else { serial_err_full++; rx_mark_pending = true; } // Polargraph: byte lost, mark the line
   }
 }
 

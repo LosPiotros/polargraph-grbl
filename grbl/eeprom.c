@@ -76,12 +76,13 @@ void eeprom_put_char( unsigned int addr, unsigned char new_value )
 	char old_value; // Old EEPROM value.
 	char diff_mask; // Difference mask, i.e. old value XOR new value.
 
-	cli(); // Ensure atomic operation for the write operation.
-	
+	// Polargraph: wait for the previous write (~3.4 ms) with interrupts ON, so serial bytes and
+	// realtime commands are not lost while the position is being saved. Then go atomic.
 	do {} while( EECR & (1<<EEPE) ); // Wait for completion of previous write.
 	#ifndef EEPROM_IGNORE_SELFPROG
 	do {} while( SPMCSR & (1<<SELFPRGEN) ); // Wait for completion of SPM.
 	#endif
+	cli(); // Ensure atomic operation for the write operation.
 	
 	EEAR = addr; // Set EEPROM address register.
 	EECR = (1<<EERE); // Start EEPROM read operation.
@@ -121,7 +122,7 @@ void eeprom_put_char( unsigned int addr, unsigned char new_value )
 		}
 	}
 	
-	sei(); // Restore interrupt flag state.
+	sei(); // Interrupts on (start-up code relies on this: settings_init prints before main's sei()).
 }
 
 // Extensions added as part of Grbl 

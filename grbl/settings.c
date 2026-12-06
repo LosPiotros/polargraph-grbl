@@ -189,6 +189,7 @@ uint8_t settings_store_global_setting(uint8_t parameter, float value) {
         // Valid axis setting found.
         switch (set_idx) {
           case 0:
+            if (value < 1.0) { return(STATUS_INVALID_STATEMENT); } // Polargraph: 0 steps/mm would divide by zero.
             #ifdef MAX_STEP_RATE_HZ
               if (value*settings.max_rate[parameter] > (MAX_STEP_RATE_HZ*60.0)) { return(STATUS_MAX_STEP_RATE_EXCEEDED); }
             #endif
@@ -231,10 +232,12 @@ uint8_t settings_store_global_setting(uint8_t parameter, float value) {
         if (int_value) { settings.flags |= BITFLAG_INVERT_ST_ENABLE; }
         else { settings.flags &= ~BITFLAG_INVERT_ST_ENABLE; }
         break;
+#ifndef POLARGRAPH_NO_LIMIT_SWITCHES
       case 5: // Reset to ensure change. Immediate re-init may cause problems.
         if (int_value) { settings.flags |= BITFLAG_INVERT_LIMIT_PINS; }
         else { settings.flags &= ~BITFLAG_INVERT_LIMIT_PINS; }
         break;
+#endif
       case 6: // Reset to ensure change. Immediate re-init may cause problems.
         if (int_value) { settings.flags |= BITFLAG_INVERT_PROBE_PIN; }
         else { settings.flags &= ~BITFLAG_INVERT_PROBE_PIN; }
@@ -246,6 +249,7 @@ uint8_t settings_store_global_setting(uint8_t parameter, float value) {
         if (int_value) { settings.flags |= BITFLAG_REPORT_INCHES; }
         else { settings.flags &= ~BITFLAG_REPORT_INCHES; }
         break;
+#ifndef POLARGRAPH_NO_LIMIT_SWITCHES
       case 20:
         if (int_value) { 
           if (bit_isfalse(settings.flags, BITFLAG_HOMING_ENABLE)) { return(STATUS_SOFT_LIMIT_ERROR); }
@@ -269,9 +273,15 @@ uint8_t settings_store_global_setting(uint8_t parameter, float value) {
       case 25: settings.homing_seek_rate = value; break;
       case 26: settings.homing_debounce_delay = int_value; break;
       case 27: settings.homing_pulloff = value; break;
+#endif
 #ifdef POLARGRAPH
-      case 28: settings.distance = value; break;
-      case 29: settings.homing_vertical_distance = value; break;
+      // Polargraph: refuse geometry that breaks the belt maths or puts home outside the drawing area.
+      case 28:
+        if (value < (2*POLAR_AREA_X_MARGIN + POLAR_ATTACH_SPACING_MM + 50.0) || value > 5000.0) { return(STATUS_INVALID_STATEMENT); }
+        settings.distance = value; break;
+      case 29:
+        if (system_polar_outside_area(settings.distance/2.0, value)) { return(STATUS_INVALID_STATEMENT); } // home must be drawable
+        settings.homing_vertical_distance = value; break;
 #endif
       default: 
         return(STATUS_INVALID_STATEMENT);

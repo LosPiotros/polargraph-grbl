@@ -72,6 +72,8 @@ void protocol_main_loop()
   
   // Print welcome message   
   report_init_message();
+  static uint8_t start_reported = false; // Polargraph: start-up checks once (not after Ctrl-X)
+  if (!start_reported) { system_diag_report(); start_reported = true; }
 
   // Check for and report alarm state after a reset, error, or an initial power up.
   if (sys.state == STATE_ALARM) {
@@ -93,6 +95,8 @@ void protocol_main_loop()
   
   uint8_t comment = COMMENT_NONE;
   uint8_t char_counter = 0;
+  uint8_t line_bad = false; // Polargraph: a byte of this line was damaged or lost on the serial link
+  uint8_t line_long = false; // Polargraph: line did not fit in the line buffer
   uint8_t c;
   for (;;) {
 
@@ -109,10 +113,19 @@ void protocol_main_loop()
     while((c = serial_read()) != SERIAL_NO_DATA) {
       if ((c == '\n') || (c == '\r')) { // End of line reached
         line[char_counter] = 0; // Set string termination character.
-        protocol_execute_line(line); // Line is complete. Execute it!
+        if (line_long) {
+          report_status_message(STATUS_OVERFLOW);
+        } else if (line_bad) { // Polargraph: never run a damaged line, its numbers may be wrong
+          printPgmString(PSTR("[Serial error: line refused]\r\n"));
+          report_status_message(STATUS_BAD_NUMBER_FORMAT);
+        } else {
+          protocol_execute_line(line); // Line is complete. Execute it!
+        }
+        line_bad = false; line_long = false;
         comment = COMMENT_NONE;
         char_counter = 0;
       } else {
+        if (c == SERIAL_BAD_BYTE) { line_bad = true; }
         if (comment != COMMENT_NONE) {
           // Throw away all comment characters
           if (c == ')') {
@@ -144,10 +157,10 @@ void protocol_main_loop()
             // functions that empty the planner buffer to execute its task on-time.
 
           } else if (char_counter >= (LINE_BUFFER_SIZE-1)) {
-            // Detect line buffer overflow. Report error and reset line buffer.
-            report_status_message(STATUS_OVERFLOW);
-            comment = COMMENT_NONE;
-            char_counter = 0;
+            // Polargraph: line too long. Drop the rest of it and answer once, at end of line,
+            // so the sender gets exactly one reply per line (the original ran the tail as a
+            // second command, and the extra reply upset CNCjs's buffer counting).
+            line_long = true;
           } else if (c >= 'a' && c <= 'z') { // Upcase lowercase
             line[char_counter++] = c-'a'+'A';
           } else {
@@ -240,6 +253,7 @@ void protocol_execute_realtime()
     // Execute and serial print status
     if (rt_exec & EXEC_STATUS_REPORT) { 
       report_realtime_status();
+      system_position_poll(); // Polargraph: save the position once idle
       bit_false_atomic(sys_rt_exec_state,EXEC_STATUS_REPORT);
     }
   

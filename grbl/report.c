@@ -154,20 +154,8 @@ void report_init_message()
 // Grbl help message
 void report_grbl_help() {
   #ifndef REPORT_GUI_MODE
-    printPgmString(PSTR("$$ (view Grbl settings)\r\n"
-                        "$# (view # parameters)\r\n"
-                        "$G (view parser state)\r\n"
-                        "$I (view build info)\r\n"
-                        "$N (view startup blocks)\r\n"
-                        "$x=value (save Grbl setting)\r\n"
-                        "$Nx=line (save startup block)\r\n"
-                        "$C (check gcode mode)\r\n"
-                        "$X (kill alarm lock)\r\n"
-                        "$H (run homing cycle)\r\n"
-                        "~ (cycle start)\r\n"
-                        "! (feed hold)\r\n"
-                        "? (current status)\r\n"
-                        "ctrl-x (reset Grbl)\r\n"));
+    // Polargraph: one-line help to save flash. $H = "the pen is at home now" (no homing moves).
+    printPgmString(PSTR("$$ $# $G $I $N $x=val $Nx=line $C $X $H=at-home $L=belts $P=new-pen ~ ! ? ctrl-x\r\n"));
   #endif
 }
 
@@ -205,13 +193,20 @@ void report_grbl_settings() {
     printPgmString(PSTR(")\r\n$3=")); print_uint8_base10(settings.dir_invert_mask); 
     printPgmString(PSTR(" (dir port invert mask:")); print_uint8_base2(settings.dir_invert_mask);  
     printPgmString(PSTR(")\r\n$4=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_INVERT_ST_ENABLE));
+  #ifdef POLARGRAPH_NO_LIMIT_SWITCHES
+    printPgmString(PSTR(" (step enable invert, bool)\r\n$6=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_INVERT_PROBE_PIN));
+  #else
     printPgmString(PSTR(" (step enable invert, bool)\r\n$5=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_INVERT_LIMIT_PINS));
     printPgmString(PSTR(" (limit pins invert, bool)\r\n$6=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_INVERT_PROBE_PIN));
+  #endif
     printPgmString(PSTR(" (probe pin invert, bool)\r\n$10=")); print_uint8_base10(settings.status_report_mask);
     printPgmString(PSTR(" (status report mask:")); print_uint8_base2(settings.status_report_mask);
     printPgmString(PSTR(")\r\n$11=")); printFloat_SettingValue(settings.junction_deviation);
     printPgmString(PSTR(" (junction deviation, mm)\r\n$12=")); printFloat_SettingValue(settings.arc_tolerance);
     printPgmString(PSTR(" (arc tolerance, mm)\r\n$13=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_REPORT_INCHES));
+  #ifdef POLARGRAPH_NO_LIMIT_SWITCHES
+    printPgmString(PSTR(" (report inches, bool)\r\n$28=")); printFloat_SettingValue(settings.distance);
+  #else
     printPgmString(PSTR(" (report inches, bool)\r\n$20=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_SOFT_LIMIT_ENABLE));
     printPgmString(PSTR(" (soft limits, bool)\r\n$21=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_HARD_LIMIT_ENABLE));
     printPgmString(PSTR(" (hard limits, bool)\r\n$22=")); print_uint8_base10(bit_istrue(settings.flags,BITFLAG_HOMING_ENABLE));
@@ -222,6 +217,7 @@ void report_grbl_settings() {
     printPgmString(PSTR(" (homing seek, mm/min)\r\n$26=")); print_uint8_base10(settings.homing_debounce_delay);
     printPgmString(PSTR(" (homing debounce, msec)\r\n$27=")); printFloat_SettingValue(settings.homing_pulloff);
     printPgmString(PSTR(" (homing pull-off, mm)\r\n$28=")); printFloat_SettingValue(settings.distance); 
+  #endif
     printPgmString(PSTR(" (distance, mm)\r\n$29=")); printFloat_SettingValue(settings.homing_vertical_distance); 
     printPgmString(PSTR(" (vert.distance, mm)\r\n"));
   #endif
@@ -402,6 +398,18 @@ void report_build_info(char *line)
 {
   printPgmString(PSTR("[" GRBL_VERSION "." GRBL_VERSION_BUILD ":"));
   printString(line);
+  printPgmString(PSTR("]\r\n[RAM never used: "));
+  print_uint32_base10(system_ram_never_used()); // Polargraph: stack headroom since start-up
+  printPgmString(PSTR(" bytes]\r\n[Drawn: pen "));
+  printFloat((odo_mm[0]+odo_unsaved)*0.001, 3);
+  printPgmString(PSTR(" m, total "));
+  printFloat((odo_mm[1]+odo_unsaved)*0.001, 3);
+  printPgmString(PSTR(" m]\r\n[Serial errors: noise "));
+  print_uint32_base10(serial_err_noise);
+  printPgmString(PSTR(", overrun "));
+  print_uint32_base10(serial_err_overrun);
+  printPgmString(PSTR(", buffer full "));
+  print_uint32_base10(serial_err_full);
   printPgmString(PSTR("]\r\n"));
 }
 
@@ -498,15 +506,20 @@ void report_realtime_status()
     printFloat_RateValue(st_get_realtime_rate());
   #endif    
   
+#ifndef POLARGRAPH_NO_LIMIT_SWITCHES
   if (bit_istrue(settings.status_report_mask,BITFLAG_RT_STATUS_LIMIT_PINS)) {
     printPgmString(PSTR(",Lim:"));
     print_unsigned_int8(limits_get_state(),2,N_AXIS);
   }
+#endif
   
   #ifdef REPORT_CONTROL_PIN_STATE 
     printPgmString(PSTR(",Ctl:"));
     print_uint8_base2(CONTROL_PIN & CONTROL_MASK);
   #endif
   
-  printPgmString(PSTR(">\r\n"));
+  // Polargraph: override values in grbl 1.1 style; CNCjs then shows its Overrides buttons.
+  printPgmString(PSTR(",Ov:"));
+  print_uint8_base10(sys_feed_ovr);
+  printPgmString(PSTR(",100,100>\r\n"));
 }
