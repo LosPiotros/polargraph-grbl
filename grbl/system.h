@@ -110,6 +110,8 @@ void system_position_moving();
 #define POS_NEW 0
 #define POS_RESTORED 1
 #define POS_UNKNOWN 2
+#define POS_WORN 3
+uint8_t polar_check(uint8_t *p, uint8_t n); // Polargraph: real EEPROM check byte (also for settings)
 extern uint32_t odo_mm[2];
 extern float odo_unsaved;
 void system_odo_init();

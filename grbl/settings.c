@@ -48,11 +48,40 @@ void settings_write_coord_data(uint8_t coord_select, float *coord_data)
 
 
 // Method to store Grbl global settings struct and version number into EEPROM
-void write_global_settings() 
+// Polargraph: grbl's own checksum (eeprom.c, '||' typo) only really checks the last byte. It is kept
+// as it is, so the old build can still read these settings after going back. A second, real check
+// byte is stored in the free EEPROM area: magic byte, then check byte.
+#define EEPROM_ADDR_SETTINGS_CHECK 690U
+#define SETTINGS_CHECK_MAGIC 0xC3
+static uint8_t settings_check() { return(polar_check((uint8_t*)&settings, sizeof(settings_t))); }
+static void write_settings_check()
+{
+  eeprom_put_char(EEPROM_ADDR_SETTINGS_CHECK+1, settings_check());
+  eeprom_put_char(EEPROM_ADDR_SETTINGS_CHECK, SETTINGS_CHECK_MAGIC);
+}
+
+void write_global_settings()
 {
   eeprom_put_char(0, SETTINGS_VERSION);
   memcpy_to_eeprom_with_checksum(EEPROM_ADDR_GLOBAL, (char*)&settings, sizeof(settings_t));
+  write_settings_check();
 }
+
+// Polargraph: values outside these ranges mean damaged settings, not a choice (NaN fails too).
+static uint8_t in_range(float v, float lo, float hi) { return(v >= lo && v <= hi); }
+static uint8_t settings_sane()
+{
+  uint8_t idx;
+  for (idx=X_AXIS; idx<=Y_AXIS; idx++) {
+    if (!in_range(settings.steps_per_mm[idx], 40.0, 200.0)) { return(false); }
+    if (!in_range(settings.max_rate[idx], 1.0, 30000.0)) { return(false); }
+    if (!(settings.acceleration[idx] > 0.0)) { return(false); }
+  }
+  if (!in_range(settings.distance, 300.0, 2000.0)) { return(false); }
+  if (!in_range(settings.homing_vertical_distance, 50.0, settings.distance)) { return(false); }
+  return(true);
+}
+uint8_t settings_problem = false; // reported after the start-up banner (system_diag_report)
 
 
 // Method to restore EEPROM-saved Grbl global settings back to defaults. 
@@ -103,7 +132,15 @@ void settings_restore(uint8_t restore_flag) {
 	uint8_t idx;
 	float coord_data[N_AXIS];
 	memset(&coord_data, 0, sizeof(coord_data));
-	for (idx=0; idx <= SETTING_INDEX_NCOORD; idx++) { settings_write_coord_data(idx, coord_data); }
+	#ifdef POLARGRAPH
+	  // Polargraph: G54 (index 0) = home (X = $28/2, Y = $29), so work X0 Y0 stays the home point.
+	  coord_data[X_AXIS] = settings.distance/2.0; coord_data[Y_AXIS] = settings.homing_vertical_distance;
+	  settings_write_coord_data(0, coord_data);
+	  memset(&coord_data, 0, sizeof(coord_data));
+	  for (idx=1; idx <= SETTING_INDEX_NCOORD; idx++) { settings_write_coord_data(idx, coord_data); }
+	#else
+	  for (idx=0; idx <= SETTING_INDEX_NCOORD; idx++) { settings_write_coord_data(idx, coord_data); }
+	#endif
   }
   
   if (restore_flag & SETTINGS_RESTORE_STARTUP_LINES) {
@@ -189,19 +226,24 @@ uint8_t settings_store_global_setting(uint8_t parameter, float value) {
         // Valid axis setting found.
         switch (set_idx) {
           case 0:
-            if (value < 1.0) { return(STATUS_INVALID_STATEMENT); } // Polargraph: 0 steps/mm would divide by zero.
+            // Polargraph: same ranges as settings_sane(), so a stored value never locks the next start.
+            if (parameter != Z_AXIS && !in_range(value, 40.0, 200.0)) { return(STATUS_INVALID_STATEMENT); }
+            if (value < 1.0) { return(STATUS_INVALID_STATEMENT); } // 0 steps/mm would divide by zero.
             #ifdef MAX_STEP_RATE_HZ
               if (value*settings.max_rate[parameter] > (MAX_STEP_RATE_HZ*60.0)) { return(STATUS_MAX_STEP_RATE_EXCEEDED); }
             #endif
             settings.steps_per_mm[parameter] = value;
             break;
           case 1:
+            if (parameter != Z_AXIS && !in_range(value, 1.0, 30000.0)) { return(STATUS_INVALID_STATEMENT); }
             #ifdef MAX_STEP_RATE_HZ
               if (value*settings.steps_per_mm[parameter] > (MAX_STEP_RATE_HZ*60.0)) {  return(STATUS_MAX_STEP_RATE_EXCEEDED); }
             #endif
             settings.max_rate[parameter] = value;
             break;
-          case 2: settings.acceleration[parameter] = value*60*60; break; // Convert to mm/min^2 for grbl internal use.
+          case 2:
+            if (parameter != Z_AXIS && !(value > 0.0)) { return(STATUS_INVALID_STATEMENT); } // 0 would stall the planner
+            settings.acceleration[parameter] = value*60*60; break; // Convert to mm/min^2 for grbl internal use.
           case 3: settings.max_travel[parameter] = -value; break;  // Store as negative for grbl internal use.
         }
         break; // Exit while-loop after setting has been configured and proceed to the EEPROM write call.
@@ -277,7 +319,7 @@ uint8_t settings_store_global_setting(uint8_t parameter, float value) {
 #ifdef POLARGRAPH
       // Polargraph: refuse geometry that breaks the belt maths or puts home outside the drawing area.
       case 28:
-        if (value < (2*POLAR_AREA_X_MARGIN + POLAR_ATTACH_SPACING_MM + 50.0) || value > 5000.0) { return(STATUS_INVALID_STATEMENT); }
+        if (value < (2*POLAR_AREA_X_MARGIN + POLAR_ATTACH_SPACING_MM + 50.0) || !in_range(value, 300.0, 2000.0)) { return(STATUS_INVALID_STATEMENT); }
         settings.distance = value; break;
       case 29:
         if (system_polar_outside_area(settings.distance/2.0, value)) { return(STATUS_INVALID_STATEMENT); } // home must be drawable
@@ -296,9 +338,21 @@ uint8_t settings_store_global_setting(uint8_t parameter, float value) {
 void settings_init() {
   if(!read_global_settings()) {
     report_status_message(STATUS_SETTING_READ_FAIL);
-    settings_restore(SETTINGS_RESTORE_ALL); // Force restore all EEPROM data.
+    if (eeprom_get_char(0) == SETTINGS_VERSION) {
+      // Polargraph: damaged settings on a chip that had them: defaults (this machine's values) for the
+      // settings only. G54, G28/G30 and the startup lines are kept, then ALARM until checked.
+      settings_restore(SETTINGS_RESTORE_DEFAULTS);
+      settings_problem = true;
+    } else {
+      settings_restore(SETTINGS_RESTORE_ALL); // Force restore all EEPROM data.
+    }
     report_grbl_settings();
+  } else if (eeprom_get_char(EEPROM_ADDR_SETTINGS_CHECK) != SETTINGS_CHECK_MAGIC) {
+    write_settings_check(); // first start of this build: add the real check byte
+  } else if (eeprom_get_char(EEPROM_ADDR_SETTINGS_CHECK+1) != settings_check()) {
+    settings_problem = true; // damaged, or changed by the old build after going back
   }
+  if (!settings_sane()) { settings_problem = true; }
 
   // NOTE: Checking paramater data, startup lines, and build info string should be done here, 
   // but it seems fairly redundant. Each of these can be manually checked and reset or restored.

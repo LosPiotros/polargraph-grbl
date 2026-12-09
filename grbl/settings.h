@@ -105,6 +105,7 @@ typedef struct {
 #endif
 } settings_t;
 extern settings_t settings;
+extern uint8_t settings_problem; // Polargraph: settings failed a check at start-up (ALARM)
 
 // Initialize the configuration subsystem (load settings from EEPROM)
 void settings_init();

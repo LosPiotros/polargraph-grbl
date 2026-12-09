@@ -376,7 +376,9 @@
 // available RAM, like when re-compiling for a Mega or Sanguino. Or decrease if the Arduino
 // begins to crash due to the lack of available RAM or if the CPU is having trouble keeping
 // up with planning new incoming motions as they are executed. 
-// #define BLOCK_BUFFER_SIZE 18  // Uncomment to override default in planner.h.
+// Polargraph: 14 (Uno default 18) frees 164 B of RAM for the stack. 14 blocks of 2 mm = 28 mm look-ahead,
+// far more than the ~2 mm needed to stop from F1200 at 100 mm/s^2.
+#define BLOCK_BUFFER_SIZE 14  // Overrides the default in planner.h.
 
 // Governs the size of the intermediary step segment buffer between the step execution algorithm
 // and the planner blocks. Each segment is set of steps executed at a constant velocity over a

@@ -71,6 +71,7 @@ int main(void)
   
     // Reset Grbl primary systems.
     serial_reset_read_buffer(); // Clear serial read buffer
+    sys_feed_ovr = 100; // Polargraph: CNCjs Stop (Ctrl-X) ends the override, as in grbl 1.1
     gc_init(); // Set g-code parser to default state
     spindle_init();
     coolant_init();

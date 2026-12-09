@@ -218,6 +218,9 @@ uint8_t system_execute_line(char *line)
             case '*': settings_restore(SETTINGS_RESTORE_ALL); break;
             default: return(STATUS_INVALID_STATEMENT);
           }
+          // Polargraph: $RST=$ and $RST=* also reset $28/$29/$100/$101, so the saved belt lengths may
+          // no longer match the pen: lock until re-homed, same as changing those settings by hand.
+          if (line[char_counter] != '#') { system_polar_cache_clear(); system_forget_position(); }
           report_feedback_message(MESSAGE_RESTORE_DEFAULTS);
           mc_reset(); // Force reset to ensure settings are initialized correctly.
           break;
@@ -354,9 +357,11 @@ uint8_t system_polar_outside_area(float x, float y)
 #define POS_STATE_SAVED 0x5A
 #define POS_STATE_MOVED 0xD1       // anything else (0xFF on a new chip) = never saved
 #define POS_SAVE_POLLS 4           // idle '?' polls (CNCjs: 4 per second) before saving
+#define EEPROM_ADDR_POS_WORN  698U // POS_WORN_MARK here: a state byte write did not stick
+#define POS_WORN_MARK 0x3C
 
 // Own check byte (grbl 0.9j's EEPROM checksum uses || by mistake and checks almost nothing).
-static uint8_t polar_check(uint8_t *p, uint8_t n)
+uint8_t polar_check(uint8_t *p, uint8_t n)
 {
   uint8_t c = 0xA7;
   while (n--) { c = ((c << 1) | (c >> 7)) + *p++; }
@@ -398,19 +403,31 @@ static int32_t saved_pos[2];
 static uint8_t idle_polls = 0;
 static uint8_t pos_saved = false; // EEPROM state byte is POS_STATE_SAVED
 
+// Write the state byte and read it back. A worn EEPROM cell that no longer takes "moved" would make a
+// power cut restore an old position without warning, so a failed write switches the restore off for good.
+static void pos_state_put(uint8_t v)
+{
+  eeprom_put_char(EEPROM_ADDR_POS_STATE, v);
+  if (eeprom_get_char(EEPROM_ADDR_POS_STATE) != v && eeprom_get_char(EEPROM_ADDR_POS_WORN) != POS_WORN_MARK) {
+    eeprom_put_char(EEPROM_ADDR_POS_WORN, POS_WORN_MARK);
+    printPgmString(PSTR("[EEPROM worn: position restore is off until a $H save works]\r\n"));
+  }
+}
+
 void system_save_position()
 {
   odo_save();
   saved_pos[0] = sys.position[X_AXIS]; saved_pos[1] = sys.position[Y_AXIS];
   polar_eeprom_write(EEPROM_ADDR_POSITION, saved_pos, sizeof(saved_pos));
-  eeprom_put_char(EEPROM_ADDR_POS_STATE, POS_STATE_SAVED); // last: only a complete save counts
+  pos_state_put(POS_STATE_SAVED); // last: only a complete save counts
   pos_saved = true;
 }
 
 // Called by the planner for every new move: the first one after a save marks the position as moving.
 void system_position_moving()
 {
-  if (pos_saved) { pos_saved = false; eeprom_put_char(EEPROM_ADDR_POS_STATE, POS_STATE_MOVED); }
+  idle_polls = 0; // a save needs a full idle second after the last queued move
+  if (pos_saved) { pos_saved = false; pos_state_put(POS_STATE_MOVED); }
 }
 
 // $28/$29/$100/$101 changed: the saved belt lengths no longer mean the same pen position.
@@ -430,7 +447,8 @@ void system_position_poll()
     ram_warned = true;
     printPgmString(PSTR("[Warning: RAM almost full. Please send $I to author]\r\n"));
   }
-  if (sys.state != STATE_IDLE) { idle_polls = 0; return; }
+  // grbl 0.9j stays "Idle" while a short command is queued but not started yet: never save then.
+  if (sys.state != STATE_IDLE || plan_get_current_block() != NULL) { idle_polls = 0; return; }
   if (pos_saved && saved_pos[0] == sys.position[X_AXIS] && saved_pos[1] == sys.position[Y_AXIS] && odo_unsaved < 1.0) { return; }
   if (++idle_polls >= POS_SAVE_POLLS) { idle_polls = 0; system_save_position(); }
 }
@@ -443,17 +461,24 @@ static void polar_sync()
   gc_sync_position();
 }
 
-// At start-up. Returns POS_RESTORED, POS_UNKNOWN (moved since the last save, or reset while moving:
-// pen assumed at home, ALARM) or POS_NEW (nothing saved yet: pen assumed at home, as in the original).
+// At start-up. Returns POS_RESTORED, POS_UNKNOWN (moved since the last save, reset while moving, or a
+// damaged state byte or position: pen assumed at home, ALARM), POS_WORN (EEPROM worn: ALARM on every
+// start) or POS_NEW (nothing saved yet: pen assumed at home, as in the original).
 uint8_t system_restore_position()
 {
   uint8_t state = eeprom_get_char(EEPROM_ADDR_POS_STATE);
-  if (state == POS_STATE_MOVED || diag_was_moving_reset()) {
+  uint8_t pos_ok = polar_eeprom_read(EEPROM_ADDR_POSITION, saved_pos, sizeof(saved_pos));
+  uint8_t result = POS_UNKNOWN;
+  if (eeprom_get_char(EEPROM_ADDR_POS_WORN) == POS_WORN_MARK) { result = POS_WORN; }
+  // Only a never-written chip (state 0xFF, no valid position) may assume home without a warning.
+  uint8_t good = (state == POS_STATE_SAVED && pos_ok);
+  uint8_t fresh = (state == 0xFF && !pos_ok);
+  if (result == POS_WORN || diag_was_moving_reset() || !(good || fresh)) {
     system_set_home_no_save();
     saved_pos[0] = saved_pos[1] = 0x7FFFFFFF;
-    return(POS_UNKNOWN); // the state byte stays "moved", so further resets keep the lock
+    return(result); // the state byte is not "saved", so further resets keep the lock
   }
-  if (state == POS_STATE_SAVED && polar_eeprom_read(EEPROM_ADDR_POSITION, saved_pos, sizeof(saved_pos))) {
+  if (good) {
     sys.position[X_AXIS] = saved_pos[0]; sys.position[Y_AXIS] = saved_pos[1];
     polar_sync();
     pos_saved = true;
@@ -474,6 +499,8 @@ void system_set_home_no_save()
 void system_set_home()
 {
   system_set_home_no_save();
+  // $H retries a worn EEPROM: clear the mark; the save below sets it again if the write still fails.
+  if (eeprom_get_char(EEPROM_ADDR_POS_WORN) == POS_WORN_MARK) { eeprom_put_char(EEPROM_ADDR_POS_WORN, 0xFF); }
   system_save_position();
 }
 
@@ -519,11 +546,24 @@ uint16_t system_ram_never_used()
 uint8_t position_restored = POS_NEW;
 void system_diag_report()
 {
-  if (position_restored == POS_UNKNOWN) {
+  if (settings_problem) {
+    printPgmString(PSTR("[Settings look wrong: compare $$ with your notes, fix, then $1=255 and $X]\r\n"));
+    sys.state = STATE_ALARM;
+  }
+  if (position_restored == POS_WORN) {
+    printPgmString(PSTR("[EEPROM worn: position not saved. Park at home, send $H]\r\n"));
+    sys.state = STATE_ALARM;
+  } else if (position_restored == POS_UNKNOWN) {
     printPgmString(PSTR("[Position lost (reset or power-off while moving): park at home, send $H]\r\n"));
     sys.state = STATE_ALARM; // Polargraph: lock until $H or $X, so nothing draws from a wrong position
   } else if (position_restored == POS_RESTORED) {
-    printPgmString(PSTR("[Position restored, not assumed home]\r\n"));
+    // After power-off (no magic in RAM) the drivers start at their own step 0, so the motors may have
+    // jumped up to 2 full steps each; a warm reset (USB/DTR) keeps them powered and exact.
+    if (diag_magic != DIAG_MAGIC) {
+      printPgmString(PSTR("[Position restored after power-off: up to 2 mm off. Exact: park at home, $H]\r\n"));
+    } else {
+      printPgmString(PSTR("[Position restored, not assumed home]\r\n"));
+    }
   }
   diag_magic = DIAG_MAGIC;
 }

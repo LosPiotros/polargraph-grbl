@@ -160,7 +160,7 @@ volatile uint8_t sys_feed_ovr = 100;
 uint16_t serial_err_noise = 0;
 uint16_t serial_err_overrun = 0;
 uint16_t serial_err_full = 0;
-static uint8_t rx_mark_pending = false;
+static volatile uint8_t rx_mark_pending = false; // set in the RX ISR, cleared in the main loop too
 
 ISR(SERIAL_RX)
 {
@@ -187,7 +187,7 @@ ISR(SERIAL_RX)
     #endif
     case CMD_RESET:         mc_reset(); break; // Call motion control reset routine.
     // Polargraph: feed override, same bytes as grbl 1.1 (CNCjs Overrides buttons). Applies to moves
-    // planned from now on, so it shows after the ~16 queued pieces (about 3 cm) are drawn.
+    // planned from now on, so it shows after the ~14 queued pieces (about 2.8 cm) are drawn.
     case 0x90: sys_feed_ovr = 100; break;
     case 0x91: if (sys_feed_ovr <= 190) { sys_feed_ovr += 10; } break;
     case 0x92: if (sys_feed_ovr >= 20) { sys_feed_ovr -= 10; } break;
@@ -226,7 +226,10 @@ ISR(SERIAL_RX)
 
 void serial_reset_read_buffer() 
 {
+  uint8_t sreg = SREG; cli(); // Polargraph: atomic, so a bad byte arriving now keeps its mark
   serial_rx_buffer_tail = serial_rx_buffer_head;
+  rx_mark_pending = false; // a bad byte before the reset must not refuse the next line
+  SREG = sreg;
 
   #ifdef ENABLE_XONXOFF
     flow_ctrl = XON_SENT;
