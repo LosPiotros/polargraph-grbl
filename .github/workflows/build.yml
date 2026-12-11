@@ -1,0 +1,47 @@
+# On every push: build the firmware for the Uno exactly as the Arduino IDE does (grblUpload
+# example, board Arduino Uno), fail if it no longer fits, and check that the firmware and the
+# TSP art tool's engine describe the same machine. Nothing here touches a plotter.
+name: build
+on: [push, pull_request]
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - run: arduino-cli core update-index && arduino-cli core install arduino:avr
+      - name: Build for the Arduino Uno
+        run: |
+          arduino-cli compile --fqbn arduino:avr:uno --library grbl --output-dir build \
+            --warnings default grbl/examples/grblUpload | tee build.log
+      - name: Size limits
+        # Flash: arduino-cli already fails above 32,256 bytes. RAM: the static variables share
+        # the Uno's 2,048 bytes with the stack; above 1,450 the stack margin (about 265 bytes
+        # by the static estimate at 1,393) gets thin, so stop and look before flashing.
+        run: |
+          flash=$(grep -oP 'Sketch uses \K[0-9]+' build.log)
+          ram=$(grep -oP 'Global variables use \K[0-9]+' build.log)
+          echo "flash $flash of 32256 bytes, static RAM $ram of 2048 bytes"
+          echo "### Firmware size: flash $flash / 32,256 B, static RAM $ram / 2,048 B" >> "$GITHUB_STEP_SUMMARY"
+          [ "$ram" -le 1450 ] || { echo "static RAM $ram is over 1450 bytes"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grbl-hex
+          path: build/grblUpload.ino.hex
+          retention-days: 14
+  engine-values:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: LosPiotros/tsp-art-tool
+          path: engine
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy
+      - name: Firmware and TSP art tool agree
+        env:
+          TSP_ENGINE: ${{ github.workspace }}/engine
+        run: python tools/check_engine_values.py

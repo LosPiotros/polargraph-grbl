@@ -1,6 +1,6 @@
 # Flash and test checklist: grbl-polar-20261206
 
-Source: `repos\polargraph-grbl\grbl` (branch `main`; change list `CHANGES-20261206.md` in the repo root).
+Source: `repos\polargraph-grbl\grbl` (branch `main`; change list [`CHANGES-20261206.md`](CHANGES-20261206.md) next to this file).
 Old firmware to go back to: `%USERPROFILE%\grbl` (build 20221230). Keep it untouched.
 Labels: [CNCjs] = type in the CNCjs console, [PC] = on this PC, [Hand] = at the machine.
 
@@ -64,6 +64,6 @@ Labels: [CNCjs] = type in the CNCjs console, [PC] = on this PC, [Hand] = at the 
 ## Going back to the old firmware
 
 - Pen at home first; the old firmware assumes home on every start and has no `$H`.
-- Same steps as section 2, with a COPY of `%USERPROFILE%\grbl` as the library (move the new one out of `libraries\` first), or upload `grbl-20221230.hex`.
+- Same steps as section 2, with a COPY of `%USERPROFILE%\grbl` as the library (move the new one out of `libraries\` first), or upload `grbl-20221230.hex`. That `.hex` is also on GitHub: Releases › flashed-20221230 (built from the same source).
 - Check `$$` and `$#` afterwards. Never `$RST=$` on the old firmware (its defaults are 157.5 steps/mm, `$3=3`, `$29=160`).
 - If 20261206 is flashed again later: it restores the position it saved before going back, which is old. Park at home and send `$H` straight after the first connect. If any setting was changed on the old build, it also says `[Settings look wrong ...]`: check `$$`, then `$1=255` and `$X`.

@@ -1,0 +1,10 @@
+# Arduino and avr-gcc build output (the IDE builds in its own temp folder; arduino-cli and CI use build/)
+build/
+*.hex
+*.elf
+*.o
+*.map
+# editors and OS files
+.vscode/
+Thumbs.db
+.DS_Store
