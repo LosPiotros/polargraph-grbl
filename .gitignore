@@ -8,3 +8,6 @@ build/
 .vscode/
 Thumbs.db
 .DS_Store
+# Python caches (tools/)
+__pycache__/
+*.pyc
